@@ -51,6 +51,11 @@ class Galaxy:
     basis_u: tuple
     basis_v: tuple
     basis_n: tuple
+    # optional disc kinematics (see merge_kinematics_config); the defaults reproduce the cold Keplerian disc
+    dispersion_fraction: float = 0.0
+    dispersion_z_ratio: float = 0.5
+    include_disk_mass: bool = False
+    disk_mass: float = 0.0
 
 
 def parse_args():
@@ -196,6 +201,32 @@ def merge_mass_config(defaults, galaxy_config):
     return particle_min, particle_max, black_hole_mass
 
 
+def merge_kinematics_config(defaults, galaxy_config):
+    # Optional velocity dispersion for the disc stars. Without it every star starts on an exact circular orbit, so
+    # neighbouring stars have (almost) the same velocity, are bound to each other and fall radially onto each other.
+    # With eps ~ 0 these encounters are singular and dominate the energy error (see issue #15).
+    #   dispersion_fraction: sigma_R = fraction * v_circ(r); sigma_phi = sigma_R / 2 (epicyclic ratio of a Keplerian
+    #                        potential); sigma_z = dispersion_z_ratio * sigma_R
+    #   include_disk_mass:   v_circ uses M_BH + expected disc mass inside r instead of M_BH alone
+    # The dispersion is drawn from a separate random stream, so positions and masses stay identical to the run
+    # without dispersion.
+    default_kin = defaults.get("kinematics", {}) if isinstance(defaults.get("kinematics", {}), dict) else {}
+    galaxy_kin = galaxy_config.get("kinematics", {}) if isinstance(galaxy_config.get("kinematics", {}), dict) else {}
+    kin = {**default_kin, **galaxy_kin}
+    name = galaxy_config["name"]
+
+    unknown = set(kin) - {"dispersion_fraction", "dispersion_z_ratio", "include_disk_mass"}
+    require(not unknown, f"galaxy '{name}' kinematics has unknown keys: {sorted(unknown)}")
+    dispersion_fraction = float(kin.get("dispersion_fraction", 0.0))
+    dispersion_z_ratio = float(kin.get("dispersion_z_ratio", 0.5))
+    include_disk_mass = kin.get("include_disk_mass", False)
+    require(dispersion_fraction >= 0.0, f"galaxy '{name}' kinematics.dispersion_fraction must be >= 0")
+    require(dispersion_z_ratio >= 0.0, f"galaxy '{name}' kinematics.dispersion_z_ratio must be >= 0")
+    require(isinstance(include_disk_mass, bool), f"galaxy '{name}' kinematics.include_disk_mass must be true or false")
+
+    return dispersion_fraction, dispersion_z_ratio, include_disk_mass
+
+
 def add(a, b):
     return a[0] + b[0], a[1] + b[1], a[2] + b[2]
 
@@ -298,16 +329,20 @@ def create_galaxies(config):
         else:
             position, velocity = orbit_state(orbit, galaxies[orbit["around"]])
 
+        dispersion_fraction, dispersion_z_ratio, include_disk_mass = merge_kinematics_config(defaults, galaxy_config)
+        disk_mass = (particle_min + particle_max) / 2.0 * max(galaxy_config["particles"] - 1, 0)
+
         galaxy = Galaxy(galaxy_config["name"], galaxy_config["particles"], float(galaxy_config["disk_radius"]),
                         float(galaxy_config["disk_thickness"]), particle_min, particle_max, black_hole_mass,
-                        position, velocity, basis_u, basis_v, basis_n)
+                        position, velocity, basis_u, basis_v, basis_n,
+                        dispersion_fraction, dispersion_z_ratio, include_disk_mass, disk_mass)
         galaxies[galaxy.name] = galaxy
         result.append(galaxy)
 
     return result
 
 
-def generate_galaxy_particles(galaxy, rng, start_id):
+def generate_galaxy_particles(galaxy, rng, start_id, kinematics_rng):
     particles = [Body(start_id, galaxy.black_hole_mass,
                       galaxy.position[0], galaxy.position[1], galaxy.position[2],
                       galaxy.velocity[0], galaxy.velocity[1], galaxy.velocity[2])]
@@ -320,10 +355,25 @@ def generate_galaxy_particles(galaxy, rng, start_id):
                           rng.uniform(-galaxy.disk_thickness, galaxy.disk_thickness))
 
         gravity_distance = norm(local_position)
-        orbital_speed = math.sqrt(G * galaxy.black_hole_mass / gravity_distance)
+        enclosed_mass = galaxy.black_hole_mass
+        if galaxy.include_disk_mass:
+            # radius is drawn uniformly in area between 0.1 and disk_radius
+            inner_fraction = ((radius - 0.1) / (galaxy.disk_radius - 0.1)) ** 2 if galaxy.disk_radius > 0.1 else 1.0
+            enclosed_mass += galaxy.disk_mass * inner_fraction
+        orbital_speed = math.sqrt(G * enclosed_mass / gravity_distance)
         local_velocity = ((local_position[1] / radius) * orbital_speed,
                           (-local_position[0] / radius) * orbital_speed,
                           0.0)
+
+        if galaxy.dispersion_fraction > 0.0:
+            sigma_r = galaxy.dispersion_fraction * orbital_speed
+            dv_r = kinematics_rng.gauss(0.0, sigma_r)
+            dv_phi = kinematics_rng.gauss(0.0, 0.5 * sigma_r)
+            dv_z = kinematics_rng.gauss(0.0, galaxy.dispersion_z_ratio * sigma_r)
+            radial = (local_position[0] / radius, local_position[1] / radius)
+            local_velocity = (local_velocity[0] + dv_r * radial[0] + dv_phi * radial[1],
+                              local_velocity[1] + dv_r * radial[1] - dv_phi * radial[0],
+                              dv_z)
 
         relative_position = transform(local_position, galaxy.basis_u, galaxy.basis_v, galaxy.basis_n)
         relative_velocity = transform(local_velocity, galaxy.basis_u, galaxy.basis_v, galaxy.basis_n)
@@ -339,10 +389,11 @@ def generate_galaxy_particles(galaxy, rng, start_id):
 
 def generate_particles(config):
     rng = random.Random(config["seed"])
+    kinematics_rng = random.Random(f"{config['seed']}:kinematics")
     particles = []
 
     for galaxy in create_galaxies(config):
-        particles.extend(generate_galaxy_particles(galaxy, rng, len(particles)))
+        particles.extend(generate_galaxy_particles(galaxy, rng, len(particles), kinematics_rng))
 
     return particles
 

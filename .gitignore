@@ -40,3 +40,15 @@ ProgrammingProject_Implementation_Cpp/
 *~
 .DS_Store
 Thumbs.db
+
+# libbhgen build output
+*.o
+*.a
+*.so
+cpp/bhgen_tool
+cpp/bhgen_mpi
+cpp/test_c
+cpp/test_f
+cpp/test_mpi
+cpp/test_mpi_f
+cpp/test_parse
