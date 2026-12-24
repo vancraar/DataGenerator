@@ -34,7 +34,10 @@ int main(int argc, char** argv) {
     snprintf(dir, sizeof dir, "%s", argv[1]);
     char t[4096];
     printf("libbhgen %s (header %d.%d.%d)\n", bhgen_version(), BHGEN_VERSION_MAJOR, BHGEN_VERSION_MINOR, BHGEN_VERSION_PATCH);
-    if (strcmp(bhgen_version(), "2.1.0")) { printf("version mismatch\n"); fails++; }
+    char expected_version[32];
+    snprintf(expected_version, sizeof(expected_version), "%d.%d.%d",
+             BHGEN_VERSION_MAJOR, BHGEN_VERSION_MINOR, BHGEN_VERSION_PATCH);
+    if (strcmp(bhgen_version(), expected_version)) { printf("version mismatch\n"); fails++; }
 
     /* --- files that must be rejected (the message goes to stderr) */
     snprintf(t, sizeof t, "%s%s%sfoo 1\n", G, SEED, SYS);                 bad("unknown_tag", t);

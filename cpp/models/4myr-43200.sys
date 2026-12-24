@@ -1,0 +1,6 @@
+format bhgen-three-disk-1
+n 43200
+G 0x1.4427c442e5877p-48
+seed 17
+model 4myr.model
+checksum ef4eaa6af69fc5ca

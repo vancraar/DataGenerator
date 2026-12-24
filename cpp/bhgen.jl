@@ -5,12 +5,11 @@
 #   BHGen.selftest() || error("bhgen selftest failed")
 #   d = BHGen.open("plummer.sys")
 #   buf = Matrix{Float64}(undef, 7, hi - lo)          # column k = global id lo + k - 1
-#   BHGen.mpi_generate!(buf, d, comm, lo, hi)          # MPI.jl communicator, needs libbhgen_mpi
+#   BHGen.mpi_generate!(buf, d, comm, lo, hi)          # MPI.jl communicator
 #   # or single process: BHGen.generate_serial!(buf, d, lo, hi)
 module BHGen
 
 const lib = get(ENV, "BHGEN_LIB", joinpath(@__DIR__, "libbhgen.so"))
-const libmpi = get(ENV, "BHGEN_MPI_LIB", joinpath(@__DIR__, "libbhgen_mpi.so"))
 
 mutable struct Dataset
     ptr::Ptr{Cvoid}
@@ -78,14 +77,21 @@ end
 checksum(buf::Matrix{Float64}, lo, hi; nthreads=0) =
     ccall((:bhgen_checksum, lib), UInt64, (Ptr{Float64}, UInt64, UInt64, Cint), buf, lo, hi, nthreads)
 
-# MPI: pass the MPI.jl communicator. MPI.jl converts an MPI.Comm to the C handle
-# type MPI.MPI_Comm in ccall; libbhgen_mpi must be built against the same MPI
-# library that MPI.jl uses (MPIPreferences: system binary). Unverified.
+# MPI: pass an MPI.jl communicator. Collective; the ranks' ranges [lo, hi) must tile
+# 0:total(d) in rank order. Only the block moments (7 numbers per block) are
+# exchanged, through MPI.jl itself, so libbhgen_mpi is not needed.
 function mpi_generate!(buf::Matrix{Float64}, d::Dataset, comm, lo, hi; nthreads=0)
-    MPI = Main.MPI
-    rc = ccall((:bhgen_mpi_generate, libmpi), Cint, (Ptr{Cvoid}, MPI.MPI_Comm, UInt64, UInt64, Ptr{Float64}, Cint),
-               d.ptr, comm, lo, hi, buf, nthreads)
-    rc == 0 || error("bhgen_mpi_generate: $rc")
+    @assert size(buf) == (7, hi - lo)
+    MPI = parentmodule(typeof(comm))
+    b0, b1 = owned_blocks(d, lo, hi)
+    mine = zeros(Float64, 7, b1 - b0)
+    hi > lo && generate_local!(buf, mine, d, lo, hi; nthreads)
+    counts = MPI.Allgather(Cint(length(mine)), comm)
+    nb = num_blocks(d)
+    sum(counts) == 7 * nb || error("bhgen: the ranges of the ranks do not tile the data set")
+    all_moments = Matrix{Float64}(undef, 7, nb)
+    MPI.Allgatherv!(vec(mine), MPI.VBuffer(vec(all_moments), counts), comm)
+    hi > lo && finalize!(buf, all_moments, d, lo, hi; nthreads)
     return buf
 end
 

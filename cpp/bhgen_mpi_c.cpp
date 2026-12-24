@@ -7,9 +7,9 @@
 #include <cstdint>
 #include <vector>
 
-extern "C" {
-
-int bhgen_mpi_generate(const bhgen_dataset* d, MPI_Comm comm, uint64_t lo, uint64_t hi, double* buf, int nthreads) {
+// Final states of [lo, hi). hash != nullptr: also the checksum of the range, in the pass of the correction.
+static int generate(const bhgen_dataset* d, MPI_Comm comm, uint64_t lo, uint64_t hi, double* buf, int nthreads,
+                    uint64_t* hash) {
     int size, rank;
     MPI_Comm_size(comm, &size);
     MPI_Comm_rank(comm, &rank);
@@ -27,6 +27,11 @@ int bhgen_mpi_generate(const bhgen_dataset* d, MPI_Comm comm, uint64_t lo, uint6
     uint64_t b0, b1;
     bhgen_owned_blocks(d, lo, hi, &b0, &b1);
     const uint64_t nb = bhgen_num_blocks(d);
+    if (nb == 0) {
+        const int e = bhgen_generate_local(d, lo, hi, buf, nullptr, nthreads);
+        if (!e && hash) *hash = bhgen_checksum(buf, lo, hi, nthreads);
+        return e;
+    }
     std::vector<double> own(BHGEN_RECORD * (b1 - b0)), all(BHGEN_RECORD * nb);
     if (int e = bhgen_generate_local(d, lo, hi, buf, own.data(), nthreads)) return e;
 
@@ -40,7 +45,45 @@ int bhgen_mpi_generate(const bhgen_dataset* d, MPI_Comm comm, uint64_t lo, uint6
     MPI_Type_commit(&MOM);
     MPI_Allgatherv(own.data(), count, MOM, all.data(), counts.data(), displs.data(), MOM, comm);
     MPI_Type_free(&MOM);
-    return bhgen_finalize(d, all.data(), lo, hi, buf, nthreads);
+    return hash ? bhgen_finalize_checksum(d, all.data(), lo, hi, buf, nthreads, hash)
+                : bhgen_finalize(d, all.data(), lo, hi, buf, nthreads);
+}
+
+static uint64_t sum_ranks(uint64_t h, MPI_Comm comm) {
+    uint64_t all = 0;
+    MPI_Allreduce(&h, &all, 1, MPI_UINT64_T, MPI_SUM, comm);
+    return all;
+}
+
+// h: checksum of the whole data set. Same answer on every rank, only rank 0 prints.
+static int compare(const bhgen_dataset* d, MPI_Comm comm, uint64_t h) {
+    int rank;
+    MPI_Comm_rank(comm, &rank);
+    if (rank == 0) return bhgen_check(d, h);
+    int has = 0;
+    const uint64_t want = bhgen_expected_checksum(d, &has);
+    return !has ? -1 : (h == want ? 0 : 1);
+}
+
+extern "C" {
+
+int bhgen_mpi_generate(const bhgen_dataset* d, MPI_Comm comm, uint64_t lo, uint64_t hi, double* buf, int nthreads) {
+    return generate(d, comm, lo, hi, buf, nthreads, nullptr);
+}
+
+int bhgen_mpi_generate_verify(const bhgen_dataset* d, MPI_Comm comm, uint64_t lo, uint64_t hi, double* buf, int nthreads,
+                              uint64_t* checksum, int* verified) {
+    uint64_t h = 0;
+    if (int e = generate(d, comm, lo, hi, buf, nthreads, &h)) return e;
+    h = sum_ranks(h, comm);
+    if (checksum) *checksum = h;
+    *verified = compare(d, comm, h);
+    return 0;
+}
+
+int bhgen_mpi_generate_verify_f(const bhgen_dataset* d, MPI_Fint comm, uint64_t lo, uint64_t hi, double* buf, int nthreads,
+                                uint64_t* checksum, int* verified) {
+    return bhgen_mpi_generate_verify(d, MPI_Comm_f2c(comm), lo, hi, buf, nthreads, checksum, verified);
 }
 
 int bhgen_mpi_generate_f(const bhgen_dataset* d, MPI_Fint comm, uint64_t lo, uint64_t hi, double* buf, int nthreads) {
@@ -48,9 +91,7 @@ int bhgen_mpi_generate_f(const bhgen_dataset* d, MPI_Fint comm, uint64_t lo, uin
 }
 
 uint64_t bhgen_mpi_checksum(const double* buf, uint64_t lo, uint64_t hi, MPI_Comm comm, int nthreads) {
-    uint64_t h = bhgen_checksum(buf, lo, hi, nthreads), all = 0;
-    MPI_Allreduce(&h, &all, 1, MPI_UINT64_T, MPI_SUM, comm);
-    return all;
+    return sum_ranks(bhgen_checksum(buf, lo, hi, nthreads), comm);
 }
 
 uint64_t bhgen_mpi_checksum_f(const double* buf, uint64_t lo, uint64_t hi, MPI_Fint comm, int nthreads) {
@@ -61,12 +102,7 @@ int bhgen_mpi_verify(const bhgen_dataset* d, MPI_Comm comm, const double* buf, u
                      uint64_t* checksum) {
     const uint64_t h = bhgen_mpi_checksum(buf, lo, hi, comm, nthreads);
     if (checksum) *checksum = h;
-    int rank;
-    MPI_Comm_rank(comm, &rank);
-    if (rank == 0) return bhgen_check(d, h);   // prints
-    int has = 0;
-    const uint64_t want = bhgen_expected_checksum(d, &has);
-    return !has ? -1 : (h == want ? 0 : 1);    // same answer, silent
+    return compare(d, comm, h);
 }
 
 int bhgen_mpi_verify_f(const bhgen_dataset* d, MPI_Fint comm, const double* buf, uint64_t lo, uint64_t hi, int nthreads,

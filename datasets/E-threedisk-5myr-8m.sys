@@ -1,0 +1,6 @@
+format bhgen-three-disk-1
+n 8000000
+checksum 6ac15cbc4901fd9b
+G 0x1.4427c442e5877p-48
+seed 17
+model 5myr.model

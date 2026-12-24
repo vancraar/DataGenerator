@@ -1,4 +1,4 @@
-# libbhgen 2.1 - reproducible Plummer generator
+# libbhgen 2.4 - reproducible particle generators
 #
 #   make            libbhgen.a libbhgen.so  (+ libbhgen_mpi.a/.so if mpicxx exists)
 #   make tools      bhgen_tool (+ bhgen_mpi): drivers, `bhgen_tool X.sys checksum`
@@ -18,13 +18,14 @@ override BHGEN_FLAGS := -std=c++17 -O3 -ffp-contract=off -fno-fast-math -fno-mat
 
 HAVE_MPI := $(shell command -v $(MPICXX) >/dev/null 2>&1 && echo yes)
 LIBS := libbhgen.a libbhgen.so
+CPP_HEADERS := bhgen.hpp bhgen_batch.hpp bhgen_scenario.hpp bhgen_three_disk.hpp bhgen_three_disk_normal.hpp
 ifeq ($(HAVE_MPI),yes)
 LIBS += libbhgen_mpi.a libbhgen_mpi.so
 endif
 
 all: $(LIBS)
 
-bhgen_c.o: bhgen_c.cpp bhgen.hpp bhgen.h
+bhgen_c.o: bhgen_c.cpp $(CPP_HEADERS) bhgen.h
 	$(CXX) $(BHGEN_FLAGS) -c $< -o $@
 
 bhgen_mpi_c.o: bhgen_mpi_c.cpp bhgen_mpi.h bhgen.h
@@ -40,9 +41,9 @@ libbhgen_mpi.so: bhgen_mpi_c.o libbhgen.so
 	$(MPICXX) -shared -fopenmp -o $@ bhgen_mpi_c.o -L. -lbhgen -Wl,-rpath,'$$ORIGIN'
 
 # ---- drivers (built with the fixed flags: they include the header)
-bhgen_tool: bhgen_tool.cpp bhgen.hpp
+bhgen_tool: bhgen_tool.cpp $(CPP_HEADERS)
 	$(CXX) $(BHGEN_FLAGS) $< -o $@
-bhgen_mpi: bhgen_mpi.cpp bhgen.hpp
+bhgen_mpi: bhgen_mpi.cpp $(CPP_HEADERS)
 	$(MPICXX) $(BHGEN_FLAGS) -DOMPI_SKIP_MPICXX=1 -DMPICH_SKIP_MPICXX=1 $< -o $@
 TOOLS := bhgen_tool
 ifeq ($(HAVE_MPI),yes)
@@ -54,7 +55,7 @@ tools: $(TOOLS)
 PREFIX ?= install
 install: $(LIBS) $(TOOLS)
 	mkdir -p $(PREFIX)
-	cp bhgen.h bhgen_mpi.h bhgen.hpp bhgen.f90 bhgen.jl $(LIBS) $(TOOLS) $(PREFIX)/
+	cp bhgen.h bhgen_mpi.h $(CPP_HEADERS) bhgen.f90 bhgen.jl $(LIBS) $(TOOLS) $(PREFIX)/
 
 # ---- tests (the test programs are built with hostile flags on purpose)
 test_c: tests/test_c.c libbhgen.a bhgen.h
@@ -69,10 +70,17 @@ test_mpi_f: tests/test_mpi_f.f90 bhgen.f90 libbhgen_mpi.a libbhgen.a
 test_parse: tests/test_parse.c libbhgen.a bhgen.h
 	gcc -O3 -march=native -ffast-math -I. $< libbhgen.a -lstdc++ -lm -fopenmp -o $@
 
+# batched kernels against the scalar definitions, scenarios, declared corrections, any-id access
+test_scenario: tests/test_scenario.cpp $(CPP_HEADERS)
+	$(CXX) $(BHGEN_FLAGS) -Wall -Wextra -I. $< -o $@
+
 # two.sys: file of 2.0 (no format/n/checksum lines; must still work, with a warning);
 # two_v21.sys: the same systems with the 2.1 lines; two_wrong.sys: wrong declared checksum (must fail)
-test: test_c test_f test_parse
+test: test_c test_f test_parse test_scenario bhgen_tool
 	mkdir -p tests/tmp && ./test_parse tests/tmp 2>/dev/null
+	./test_scenario tests/two_v21.sys models/4myr-43200.sys models/5myr-43200.sys tests/tmp
+	./bhgen_tool tests/two_v21.sys annotate tests/tmp/two_v23.sys && ./test_scenario --annotated tests/two_v21.sys tests/tmp/two_v23.sys
+	./test_c tests/tmp/two_v23.sys 846c790bf295111b
 	./test_c tests/two.sys 846c790bf295111b && ./test_f tests/two.sys
 	./test_c tests/two_v21.sys 846c790bf295111b && ./test_f tests/two_v21.sys
 	@if ./test_c tests/two_wrong.sys >/dev/null 2>&1; then echo "two_wrong.sys ACCEPTED (C)"; exit 1; else echo "two_wrong.sys rejected (C, ok)"; fi
@@ -80,6 +88,6 @@ test: test_c test_f test_parse
 	@echo "ALL TESTS PASSED"
 
 clean:
-	rm -f *.o *.a *.so test_c test_f test_mpi test_mpi_f test_parse bhgen_tool bhgen_mpi tests/*.mod tests/tmp/*.sys
+	rm -f *.o *.a *.so test_c test_f test_mpi test_mpi_f test_parse test_scenario bhgen_tool bhgen_mpi tests/*.mod tests/tmp/*.sys
 
 .PHONY: all tools install test clean

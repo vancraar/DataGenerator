@@ -1,4 +1,4 @@
-! bhgen.f90 - Fortran interface to libbhgen 2.1 (iso_c_binding)
+! bhgen.f90 - Fortran interface to libbhgen 2.4 (iso_c_binding)
 !
 ! Ids are 0-based and passed as integer(c_int64_t); buf(7, hi-lo) holds
 ! x,y,z,vx,vy,vz,m per body, buf(:, k) is global id lo + k - 1.
@@ -9,7 +9,8 @@ module bhgen
   public :: bhgen_selftest, bhgen_selftest_checksum, bhgen_selftest_golden, bhgen_open, bhgen_close, &
             bhgen_total, bhgen_num_blocks, bhgen_G, bhgen_owned_blocks, bhgen_generate_local, &
             bhgen_finalize, bhgen_checksum, bhgen_generate_serial, bhgen_mpi_generate, bhgen_mpi_checksum, &
-            bhgen_format, bhgen_expected_checksum, bhgen_check, bhgen_mpi_verify, bhgen_version
+            bhgen_format, bhgen_expected_checksum, bhgen_check, bhgen_mpi_verify, bhgen_version, &
+            bhgen_finalize_checksum, bhgen_prefer_large_pages, bhgen_mpi_generate_verify
 
   interface
     integer(c_int) function bhgen_selftest() bind(C, name="bhgen_selftest")
@@ -62,6 +63,23 @@ module bhgen
       real(c_double), intent(inout) :: buf(*)
       integer(c_int), value :: nthreads
     end function
+    ! bhgen_finalize and bhgen_checksum in one pass over the memory (since 2.4)
+    integer(c_int) function bhgen_finalize_checksum(d, all_moments, lo, hi, buf, nthreads, checksum) &
+        bind(C, name="bhgen_finalize_checksum")
+      import :: c_ptr, c_int64_t, c_double, c_int
+      type(c_ptr), value :: d
+      real(c_double), intent(in) :: all_moments(*)
+      integer(c_int64_t), value :: lo, hi
+      real(c_double), intent(inout) :: buf(*)
+      integer(c_int), value :: nthreads
+      integer(c_int64_t), intent(out) :: checksum
+    end function
+    ! optional: 2 MB pages for a large buffer that was not written yet, buf = c_loc(array) (since 2.4)
+    subroutine bhgen_prefer_large_pages(buf, bytes) bind(C, name="bhgen_prefer_large_pages")
+      import :: c_ptr, c_size_t
+      type(c_ptr), value :: buf
+      integer(c_size_t), value :: bytes
+    end subroutine
     integer(c_int64_t) function bhgen_checksum(buf, lo, hi, nthreads) bind(C, name="bhgen_checksum")
       import :: c_int64_t, c_double, c_int
       real(c_double), intent(in) :: buf(*)
@@ -83,6 +101,18 @@ module bhgen
       integer(c_int64_t), value :: lo, hi
       real(c_double), intent(inout) :: buf(*)
       integer(c_int), value :: nthreads
+    end function
+    ! generation and verification in one call (since 2.4); verified as from bhgen_mpi_verify
+    integer(c_int) function bhgen_mpi_generate_verify(d, comm, lo, hi, buf, nthreads, checksum, verified) &
+        bind(C, name="bhgen_mpi_generate_verify_f")
+      import :: c_ptr, c_int64_t, c_double, c_int
+      type(c_ptr), value :: d
+      integer(c_int), value :: comm
+      integer(c_int64_t), value :: lo, hi
+      real(c_double), intent(inout) :: buf(*)
+      integer(c_int), value :: nthreads
+      integer(c_int64_t), intent(out) :: checksum
+      integer(c_int), intent(out) :: verified
     end function
     integer(c_int64_t) function bhgen_mpi_checksum(buf, lo, hi, comm, nthreads) bind(C, name="bhgen_mpi_checksum_f")
       import :: c_int64_t, c_double, c_int

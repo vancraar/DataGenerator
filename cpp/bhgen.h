@@ -1,4 +1,4 @@
-/* bhgen.h - C interface of the reproducible Plummer generator (libbhgen 2.1.0)
+/* bhgen.h - C interface of the reproducible Plummer generator (libbhgen 2.4.0)
  *
  * Link with libbhgen (built by the Makefile with its own fixed flags, so the
  * flags of the calling code - -ffast-math, FMA contraction - cannot change the
@@ -28,6 +28,7 @@
  */
 #ifndef BHGEN_H
 #define BHGEN_H
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -36,9 +37,11 @@ extern "C" {
 
 #define BHGEN_RECORD 7
 #define BHGEN_VERSION_MAJOR 2
-#define BHGEN_VERSION_MINOR 1
+#define BHGEN_VERSION_MINOR 4
 #define BHGEN_VERSION_PATCH 0
 #define BHGEN_FORMAT 2   /* generator format "bhgen-plummer-2" (defines the bytes) */
+#define BHGEN_THREE_DISK_FORMAT 3   /* generator format "bhgen-three-disk-1" */
+#define BHGEN_SCENARIO_FORMAT 4     /* generator format "bhgen-scenario-1" */
 
 typedef struct bhgen_dataset bhgen_dataset;
 
@@ -48,7 +51,7 @@ int bhgen_selftest(void);
 uint64_t bhgen_selftest_checksum(void);
 uint64_t bhgen_selftest_golden(void);
 
-/* version of the linked library, e.g. "2.1.0" (compare with BHGEN_VERSION_* of the header) */
+/* version of the linked library, e.g. "2.4.0" (compare with BHGEN_VERSION_* of the header) */
 const char* bhgen_version(void);
 
 /* Reads a data set file (.sys). Strict: an unknown tag, a malformed number, extra tokens or an
@@ -57,9 +60,10 @@ bhgen_dataset* bhgen_open(const char* path);
 void bhgen_close(bhgen_dataset* d);
 
 uint64_t bhgen_total(const bhgen_dataset* d);       /* number of bodies */
-uint64_t bhgen_num_blocks(const bhgen_dataset* d);  /* number of reduction blocks */
+uint64_t bhgen_num_blocks(const bhgen_dataset* d);  /* number of reduction blocks; 0 if generate_local
+   already returns final states (Three Disk, scenarios, Plummer files with 'correction' lines) */
 double bhgen_G(const bhgen_dataset* d);              /* gravitational constant of the data set */
-/* generator format the file declares (BHGEN_FORMAT), 0 for an older file without 'format' line */
+/* BHGEN_FORMAT, BHGEN_THREE_DISK_FORMAT, BHGEN_SCENARIO_FORMAT, or 0 for a legacy file without a format line. */
 int bhgen_format(const bhgen_dataset* d);
 
 /* checksum the file declares ('checksum' line); *has = 1 if present, 0 if not (*has may be NULL) */
@@ -80,6 +84,23 @@ int bhgen_generate_local(const bhgen_dataset* d, uint64_t lo, uint64_t hi, doubl
 
 /* phase 2: all block moments (7*num_blocks doubles, block order) -> correction in place */
 int bhgen_finalize(const bhgen_dataset* d, const double* all_moments, uint64_t lo, uint64_t hi, double* buf, int nthreads);
+
+/* bhgen_finalize and bhgen_checksum in one pass over the memory (since 2.4; also for data sets with
+   0 blocks). Same states and same checksum as the two calls. */
+int bhgen_finalize_checksum(const bhgen_dataset* d, const double* all_moments, uint64_t lo, uint64_t hi, double* buf,
+                            int nthreads, uint64_t* checksum);
+
+/* Optional, since 2.4: back a large buffer with 2 MB pages (Linux; elsewhere it does nothing). Call it
+   after the allocation and before the first write. Changes no result, only the cost of page faults. */
+void bhgen_prefer_large_pages(void* buf, size_t bytes);
+
+/* On-the-fly access, no communication and no other body needed. Final states of the bodies
+   ids[0..n), any order, 7 doubles each, at a step of the scenario schedule (step 0 = the data set).
+   A replay calls this for the bodies a rank owns at the moment. Returns 1 for an id outside the data
+   set, for step > 0 outside scenarios, and for Plummer files without 'correction' lines. */
+int bhgen_generate_ids(const bhgen_dataset* d, const uint64_t* ids, uint64_t n, uint64_t step, double* out, int nthreads);
+/* the same for the range [lo, hi) of a scenario (faster than ids) */
+int bhgen_generate_step(const bhgen_dataset* d, uint64_t step, uint64_t lo, uint64_t hi, double* buf, int nthreads);
 
 /* partition-independent checksum of [lo, hi); add the values of all ranks (mod 2^64) */
 uint64_t bhgen_checksum(const double* buf, uint64_t lo, uint64_t hi, int nthreads);

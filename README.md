@@ -4,6 +4,11 @@ This repository contains two Python3 scripts to generate N-body initial conditio
 
 `generate_data.py` creates rotating disk galaxies with one central black hole particle per galaxy. `generate_plummer_data.py` creates spherical Plummer systems without central black hole particles.
 
+## Benchmark inputs
+
+The parallel generator libbhgen is in [`cpp/`](cpp/README.md), the inputs of the Barnes-Hut benchmark in
+[`datasets/`](datasets/README.md).
+
 ## Dependencies
 
 The generators only use Python standard library modules. No additional packages are required.

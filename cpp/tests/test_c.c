@@ -42,9 +42,16 @@ int main(int argc, char** argv) {
             if (b1 > b0) filled = b1;
         }
     }
-    for (int r = 0; r < 3; ++r) bhgen_finalize(d, all, cut[r], cut[r + 1], part + 7 * cut[r], 1);
+    uint64_t onepass = 0;   /* one range with bhgen_finalize, two with bhgen_finalize_checksum */
+    for (int r = 0; r < 3; ++r) {
+        uint64_t h = 0;
+        if (r == 1) { bhgen_finalize(d, all, cut[r], cut[r + 1], part + 7 * cut[r], 1); h = bhgen_checksum(part + 7 * cut[r], cut[r], cut[r + 1], 1); }
+        else if (bhgen_finalize_checksum(d, all, cut[r], cut[r + 1], part + 7 * cut[r], 1, &h)) fail = 1;
+        onepass += h;
+    }
     printf("(b) chunked: checksum %016" PRIx64 ", bytes %s\n", bhgen_checksum(part, 0, n, 1),
            memcmp(part, full, sizeof(double) * 7 * n) ? "DIFFER" : "identical");
+    if (onepass != bhgen_checksum(part, 0, n, 1)) { printf("    bhgen_finalize_checksum DIFFERS\n"); fail = 1; }
     if (memcmp(part, full, sizeof(double) * 7 * n)) fail = 1;
 
     /* (c) a sub-range alone */

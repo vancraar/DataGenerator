@@ -1,10 +1,35 @@
-# bhgen – parallel, reproducible Plummer generator (libbhgen 2.1.0)
+# bhgen – parallel, reproducible generator (libbhgen 2.4.0)
 
-Status: libbhgen 2.1.0 (03.12.2026), header, C library (C, Fortran, MPI) and the Julia path tested; vendored into the
-eight benchmark codes (patches for the AMT-BH-benchmark repository). Plummer systems only; the disc generator
-(`generate_data.py`) is not ported.
+Status: libbhgen 2.4.0 (24.12.2026), header and C library (C, Fortran, Julia, MPI). Generates Plummer systems, the
+Three Disk states at 4 and 5 Myr and simple scenarios; the disc generator (`generate_data.py`) is not ported.
+The benchmark inputs are in [`../datasets`](../datasets/README.md).
 
 ## Changelog
+**2.4.0 (2026-12-24)** – faster, no byte and no format changes (150k to 64M Plummer, Three Disk 1M to 64M compared with 2.3).
+- Philox: the rounds that all draws of a body share are computed once, 2 (AVX2) or 4 (AVX-512) blocks side by side,
+  conversion to `double` without multiplications. The checksum uses the 64-bit vector multiply on Zen 4/5 only
+  (on Cascade Lake it is slower than the 32-bit products).
+- `bhgen_finalize_checksum`: correction and checksum in one pass over the memory instead of two.
+- `bhgen_prefer_large_pages(buf, bytes)`: 2 MB pages for a large, not yet written buffer (Linux with transparent huge
+  pages `madvise` or `always`). Optional; the library never changes the pages of a buffer on its own.
+- `bhgen_mpi_generate_verify`: `bhgen_mpi_generate` and `bhgen_mpi_verify` in one call, with the one-pass checksum.
+- All three have Fortran interfaces.
+
+**2.3.0 (2026-12-22)** – no byte of an
+existing data set changes (150k, 1M, 8M, 64M and 512M Plummer, Three Disk 43,200 and 1,000,001 bodies compared with 2.2).
+- Batched sampling (`bhgen_batch.hpp`), 64 bodies at a time, with AVX-512, AVX2, SSE2 and scalar paths that give the
+  same bytes. Three Disk selects its cell with a lookup table instead of a binary search.
+- `bhgen_tool X.sys annotate OUT.sys` writes the checksum and, for Plummer files, one `correction` line per system.
+  With these lines a rank needs neither the Allgather nor `finalize`. Files without them work as before.
+  **Older libraries reject annotated files** (unknown tag), so distribute them only after all codes have 2.3.
+- `bhgen_generate_ids(d, ids, n, step, out, nthreads)`: final states of any ids in any order, no communication.
+- New format `bhgen-scenario-1` (`bhgen_scenario.hpp`): `ball`, `dehnen`, `box` (rotated slab) and `point` components, optionally moving
+  along `site` lines with `schedule LEG DWELL`. `bhgen_generate_step` gives a range at any step. The checksum belongs
+  to step 0. Positions are prescribed; the states are not evolved and not in equilibrium.
+- The Fortran and Julia modules have no wrappers for the two new functions yet.
+- Inside a task runtime call with `nthreads = 1` from the runtime's own tasks. In HPX on argon-tesla, the default
+  (OpenMP) took 74-87 ms per step for 250k bodies per rank, HPX tasks of 4096 bodies 22-27 ms (both with barrier).
+
 **2.1.0 (2026-12-03)** – no byte of any data set changes: self-test golden `0x9695a42a47eaff03` and all published
 checksums are the same (verified on argon-tesla, Slurm jobs 1315/1316).
 - `.sys` header lines `format bhgen-plummer-2`, `n <N>`, `checksum <16 hex>`. `format` names the generator
@@ -42,8 +67,6 @@ All from `examples/plummer_two_galaxies.json` (`--total N`), checksum declared i
 | 1,000,000 | `b7136b175b0383f2` | 64,000,000 | `e9a228137b0faa5b` |
 | 2,000,000 | `9133ad300bbdb39d` | 512,000,000 | `e3414a5ff3c4c59f` |
 | `tests/two.sys` (150,000) | `846c790bf295111b` | | |
-
-The unstamped originals were kept (with `MD5SUMS`).
 
 ## Reproducibility contract
 - Body i depends only on `(seed, global id i)`. Its random numbers come from
@@ -111,13 +134,15 @@ double *buf = malloc(7 * (hi - lo) * sizeof(double));    /* x,y,z,vx,vy,vz,m per
 bhgen_mpi_generate(d, comm, lo, hi, buf, 0);             /* collective; 0 = OpenMP default threads */
 uint64_t h;                                              /* compare with the .sys checksum (2.1) */
 if (bhgen_mpi_verify(d, comm, buf, lo, hi, 0, &h) > 0) MPI_Abort(comm, 4);
+/* or both in one call, faster: */
+if (bhgen_mpi_generate_verify(d, comm, lo, hi, buf, 0, &h, &verified) || verified > 0) MPI_Abort(comm, 4);
 ```
 - **Ranges:** any ranges that tile `[0, n)` in rank order; a rank may have an empty range.
   A bad tiling returns 2 on every rank.
 - **Fortran:** `bhgen_mpi_generate(d, MPI_COMM_WORLD, lo, hi, buf, 0)` with `use mpi`
   (with `mpi_f08`: `comm%MPI_VAL`).
 - **Task runtimes:**
-  - `nthreads = 1` makes a call serial.
+  - `nthreads = 1` makes a call serial. It then fits a 64 KB stack (HPX default), which `make test` checks.
   - A rank's range can be cut into consecutive chunks that separate tasks pass to
     `bhgen_generate_local`. Their owned blocks, concatenated in chunk order, are those of
     the whole range (tested, see `tests/test_c.c` (b)).
@@ -134,6 +159,9 @@ bhgen::generate_local(d, lo, hi, buf.data(), mine.data());   // OpenMP inside
 MPI_Allgatherv(mine -> all, in rank order, 7 doubles per block);
 bhgen::finalize(d, all.data(), lo, hi, buf.data());         // correction in place
 ```
+`std::vector` writes zeros first. For large ranges use `std::unique_ptr<double[]>(new double[n])`, call
+`bhgen::prefer_large_pages` on it before `generate_local`, and `bhgen::finalize_checksum` instead of `finalize` and
+`checksum`.
 Global id of `buf[7*k]` is `lo + k`. A rank's range can have any size, and ranges
 must be in rank order. `bhgen::checksum(buf, lo, hi)` adds per-body hashes; summed
 over the ranks (MPI_SUM), the result does not depend on the partition.
@@ -147,11 +175,11 @@ over the ranks (MPI_SUM), the result does not depend on the partition.
 | `plummer_systems.py` | JSON config (`generate_plummer_data.py` format) → dataset file; `--total N` rescales the counts |
 | `plummer_ref.py` | slow pure-Python reference of the same spec; `kat` (Philox known-answer tests), `stats` |
 | `bhgen.h`, `bhgen_c.cpp` | C ABI of the library |
-| `bhgen_mpi.h`, `bhgen_mpi_c.cpp` | MPI layer: `bhgen_mpi_generate`, `bhgen_mpi_checksum`, plus `_f` variants for Fortran handles |
+| `bhgen_mpi.h`, `bhgen_mpi_c.cpp` | MPI layer: `bhgen_mpi_generate`, `bhgen_mpi_verify`, `bhgen_mpi_generate_verify`, `bhgen_mpi_checksum`, plus `_f` variants for Fortran handles |
 | `bhgen.f90` | Fortran module |
-| `bhgen.jl` | Julia wrapper (`ccall`). The wrapper module itself is not tested; the same C calls are used and tested in `julia_dagger-bhgen/src/bhgen_input.jl` (Julia 1.12.7 on argon) |
+| `bhgen.jl` | Julia module (`ccall`); `mpi_generate!` exchanges the block moments through MPI.jl |
 | `Makefile` | library with fixed flags; tests |
-| `tests/` | `test_c.c`, `test_f.f90`, `test_mpi.c`, `test_mpi_f.f90`, `test_parse.c` (all built with `-ffast-math` on purpose), `two.sys` (150k, 2.0 file), `two_v21.sys`, `two_wrong.sys` |
+| `tests/` | `test_c.c`, `test_f.f90`, `test_mpi.c`, `test_mpi_f.f90`, `test_parse.c` (all built with `-ffast-math` on purpose), `two.sys` (150k, 2.0 file), `two_v21.sys`, `two_wrong.sys`, `test_scenario.cpp` |
 
 ## Checks on the laptop (Core Ultra 7 258V, 2026-12-01)
 - Philox KAT passes (Random123 vectors).
@@ -170,7 +198,6 @@ over the ranks (MPI_SUM), the result does not depend on the partition.
   - 20,000 bodies, three seeds: 2T/|U| 0.984–0.990, the same as the old generator (0.991–0.999).
 
 ## MPI on argon (2026-12-01, Slurm jobs 1154–1156, Open MPI 4.1.6, GCC 13.3, `-O3 -march=native -ffp-contract=off`, built per node type)
-
 **Reproducibility: every run gives the same bytes.** The machines span four x86
 generations, from AVX2 to AVX-512 and Xeon Phi.
 
@@ -211,7 +238,7 @@ CSV with rank 0 and scatter 757–834 s; ItoyoriFBC parallel CSV 11.8 s (1 node)
 ## v1 (superseded)
 v1 followed `generate_plummer_data.py` with `pow`, `sin` and `cos` and two passes: 0.37 µs/body
 on pcsgs04, 512M in 9.4 s with 36 threads. Laptop and pcsgs04 gave equal bytes, but that
-depended on libm. 
+depended on libm.
 
 ## Library tests (2026-12-01)
 All test programs are compiled and linked with `-O3 -march=native -ffast-math`, i.e. the
@@ -233,8 +260,7 @@ hostile flags of a calling code.
   - A deliberately broken tiling returns 2 on every rank. In runs with one rank the
     test's "broken" tiling is valid, so rc 0 is correct there.
   - Time for 512M via `bhgen_mpi_generate`: 2 tesla nodes 3.4 s, epyc 4.8 s, KNL 9.9 s.
-- **Julia:** since 02.12.2026 Julia 1.12.7 runs on argon; `julia_dagger-bhgen` calls libbhgen through `dlopen`
-  (tested in all runs there). The convenience module `bhgen.jl` itself was not run.
+- **Julia:** `bhgen.jl`, including `mpi_generate!`, tested on two nodes with Julia 1.12.7 (24.12.2026).
 
 ## Integration into the team codes
 - Use the library (above), not the header. The library is built with its own fixed flags,
@@ -250,3 +276,35 @@ hostile flags of a calling code.
 - Only the Plummer generator is ported. The disc generator would port the same way
   (it has no global correction).
 - `MPI_File_write_at_all` writes in pieces of 1 GiB per call (the int count limit).
+
+## Three Disk at 4 and 5 Myr (libbhgen 2.2)
+
+`models/4myr-43200.sys` and `models/5myr-43200.sys` use the
+`bhgen-three-disk-1` format. A descriptor contains `format`, `n`,
+`G`, `seed`, `model`, and the usual `checksum` when verified.
+The model path is relative to the descriptor. Copy both files together.
+Use `bhgen_tool X.sys info` to inspect the metadata and
+`bhgen_tool X.sys write particles.bin` to export PEPC-order doubles.
+After changing N or the seed, discard the old checksum, compute the
+new value with `bhgen_tool X.sys checksum`, and record it in the
+descriptor before distributing the input.
+
+The C, C++, MPI, Fortran and Julia interfaces remain the same.
+`bhgen_format()` returns `BHGEN_THREE_DISK_FORMAT` (3). These inputs
+have zero correction blocks. Generation already preserves each
+population's physical mass and the three fixed central objects.
+The generator samples the fitted local six-dimensional mixtures using
+the library's Philox stream and a fixed clipped normal-quantile table,
+with arithmetic compiled under the existing strict FP flags. The
+coefficients correspond to the earlier statistical Three Disk models.
+The draws are a new deterministic realization of those models.
+
+A binary sidecar begins with `BH3D0001` and epoch (u32). Each of the
+three populations contains its fitted star count and cell count (u32),
+stellar mass and relative mass amplitude (f64), and the fixed seven
+central-object fields in PEPC order. Each cell has a cumulative archive
+count (u32), six joint position/velocity means and a row-major 6×6
+covariance factor (f64). Numeric fields are little endian. Invalid
+epochs, masses, non-finite coefficients, unordered weights and trailing
+or truncated bytes are rejected. The old Plummer format preserves its original
+checksum and verification behavior.
