@@ -18,7 +18,7 @@ for 1 ... 16 nodes).
 **Memory** for the generated records: 56 bytes per body (64M: 3.6 GB, 512M: 29 GB, 1024M: 57 GB, summed over
 all processes), without the tree.
 
-**Units and G.** S: AU, days, kg. E: pc, years, solar masses. Every code must take G from the file
+**Units and G.** All files: pc, years, solar masses. Every code must take G from the file
 (`bhgen_G`). Open: S declares G_SI = 6.67440e-11, E uses 6.67430e-11 (relative difference 1.5e-5). Changing S
 would change all S and V checksums.
 
